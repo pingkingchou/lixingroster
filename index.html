@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>力行國小寒假輪值表</title>
+    
+    <!-- React & ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        body {
+            font-family: "Noto Sans TC", sans-serif;
+            background-color: #f0f9ff;
+        }
+        .modal-overlay {
+            background-color: rgba(0, 0, 0, 0.5);
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: scale(0.95); }
+            to { opacity: 1; transform: scale(1); }
+        }
+        .loading-spinner {
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            border-top: 4px solid #3b82f6;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <!-- 
+      FIX: Changed type="module" to type="text/babel" data-type="module" 
+      This allows Babel to compile the JSX (<App />) while still supporting ES module imports.
+    -->
+    <script type="text/babel" data-type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-auth.js";
+        import { getFirestore, doc, onSnapshot, setDoc, collection } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js";
+
+        // --- Firebase Configuration ---
+        // 注意：如果您下載此檔案到外部使用，需要將下方的 Config 替換為您自己的 Firebase 專案設定
+        // 您可以到 Firebase Console (https://console.firebase.google.com/) 免費建立專案
+        const firebaseConfig = {
+            apiKey: "AIzaSyDxxxxxxxxx...",
+            authDomain: "lixing-roster.firebaseapp.com",
+            projectId: "lixing-roster",
+            storageBucket: "...",
+            messagingSenderId: "...",
+            appId: "..."
+        };
+        
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'lixing-roster';
+        
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // React Logic
+        const { useState, useEffect } = React;
+
+        // Configuration
+        const START_DATE = '2026-01-26';
+        const END_DATE = '2026-02-13';
+        const SCHOOL_NAME = '力行國小';
+
+        // Helper to generate dates
+        const getDaysArray = (start, end) => {
+            let arr = [];
+            let dt = new Date(start);
+            let endDate = new Date(end);
+            
+            while (dt <= endDate) {
+                // 0 = Sunday, 6 = Saturday
+                const dayOfWeek = dt.getDay();
+                if (dayOfWeek !== 0 && dayOfWeek !== 6) {
+                    arr.push(new Date(dt));
+                }
+                dt.setDate(dt.getDate() + 1);
+            }
+            return arr;
+        };
+
+        const formatDate = (date) => {
+            const d = new Date(date);
+            const month = '' + (d.getMonth() + 1);
+            const day = '' + d.getDate();
+            const weekDay = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
+            return `${month}/${day} (${weekDay})`;
+        };
+
+        const generateId = (date, period) => {
+            return `${date.toISOString().split('T')[0]}-${period}`;
+        };
+
+        const App = () => {
+            const [dates, setDates] = useState([]);
+            const [entries, setEntries] = useState({});
+            const [isModalOpen, setIsModalOpen] = useState(false);
+            const [currentSelection, setCurrentSelection] = useState(null);
+            const [nameInput, setNameInput] = useState('');
+            const [typeInput, setTypeInput] = useState('duty');
+            const [noteInput, setNoteInput] = useState('');
+            const [user, setUser] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [errorMsg, setErrorMsg] = useState(null);
+
+            // 1. Authentication
+            useEffect(() => {
+                const initAuth = async () => {
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await signInWithCustomToken(auth, __initial_auth_token);
+                        } else {
+                            await signInAnonymously(auth);
+                        }
+                    } catch (error) {
+                        console.error("Auth error:", error);
+                        setErrorMsg("連線驗證失敗，請重新整理網頁。");
+                    }
+                };
+                initAuth();
+                const unsubscribe = onAuthStateChanged(auth, (u) => {
+                    setUser(u);
+                });
+                return () => unsubscribe();
+            }, []);
+
+            // 2. Data Sync (Firestore)
+            useEffect(() => {
+                // Initialize dates locally
+                setDates(getDaysArray(START_DATE, END_DATE));
+
+                if (!user) return;
+
+                // FIX: Added 'all_entries' to make the path have 6 segments (even number)
+                // Path: artifacts/{appId}/public/data/roster_2026/all_entries
+                const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'roster_2026', 'all_entries');
+
+                const unsubscribe = onSnapshot(docRef, (docSnap) => {
+                    if (docSnap.exists()) {
+                        setEntries(docSnap.data());
+                    } else {
+                        // If doc doesn't exist yet, we start with empty
+                        setEntries({});
+                    }
+                    setLoading(false);
+                }, (err) => {
+                    console.error("Firestore error:", err);
+                    setErrorMsg("無法讀取資料，請檢查網路連線。");
+                    setLoading(false);
+                });
+
+                return () => unsubscribe();
+            }, [user]);
+
+            const handleCellClick = (date, period) => {
+                const id = generateId(date, period);
+                const existingData = entries[id] || { name: '', type: 'duty', note: '' };
+                
+                setCurrentSelection({ date, period, id });
+                setNameInput(existingData.name);
+                setTypeInput(existingData.type);
+                setNoteInput(existingData.note);
+                setIsModalOpen(true);
+            };
+
+            const saveToCloud = async (newEntries) => {
+                if (!user) return;
+                try {
+                    // FIX: Added 'all_entries' to make the path have 6 segments (even number)
+                    const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'roster_2026', 'all_entries');
+                    
+                    // We simply replace the whole object map or merge it. 
+                    await setDoc(docRef, newEntries); 
+                } catch (e) {
+                    console.error("Save error:", e);
+                    alert("儲存失敗，請檢查網路！");
+                }
+            };
+
+            const handleSave = async () => {
+                if (!currentSelection) return;
+
+                const newEntries = {
+                    ...entries,
+                    [currentSelection.id]: {
+                        name: nameInput,
+                        type: typeInput,
+                        note: noteInput
+                    }
+                };
+
+                if (!nameInput.trim()) {
+                    delete newEntries[currentSelection.id];
+                }
+
+                // Optimistic UI update
+                setEntries(newEntries);
+                setIsModalOpen(false);
+
+                // Cloud save
+                await saveToCloud(newEntries);
+            };
+
+            const handleDelete = async () => {
+                 if (!currentSelection) return;
+                 const newEntries = { ...entries };
+                 delete newEntries[currentSelection.id];
+                 
+                 setEntries(newEntries);
+                 setIsModalOpen(false);
+                 
+                 await saveToCloud(newEntries);
+            }
+
+            // UI Helpers
+            const getCellContent = (date, period) => {
+                const id = generateId(date, period);
+                const entry = entries[id];
+                
+                if (!entry) {
+                    return (
+                        <div className="h-full w-full flex items-center justify-center text-gray-300 hover:text-gray-400 group cursor-pointer">
+                            <span className="text-sm font-light group-hover:scale-110 transition-transform">+ 登記</span>
+                        </div>
+                    );
+                }
+
+                const isLeave = entry.type === 'leave';
+                
+                return (
+                    <div className={`h-full w-full p-2 rounded cursor-pointer transition-all shadow-sm relative overflow-hidden
+                        ${isLeave ? 'bg-red-100 border-l-4 border-red-500 text-red-800' : 'bg-blue-100 border-l-4 border-blue-500 text-blue-800'}
+                    `}>
+                        <div className="font-bold text-lg">{entry.name}</div>
+                        <div className="text-xs opacity-75 flex items-center gap-1 flex-wrap">
+                            {isLeave ? '🔴 請假' : '🔵 值班'} 
+                            {entry.note && <span>- {entry.note}</span>}
+                        </div>
+                    </div>
+                );
+            };
+
+            if (loading) {
+                return (
+                    <div className="min-h-screen flex flex-col items-center justify-center bg-blue-50">
+                        <div className="loading-spinner mb-4"></div>
+                        <p className="text-blue-600 font-medium">正在連線至雲端資料庫...</p>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen pb-12">
+                    {/* Header */}
+                    <header className="bg-gradient-to-r from-blue-600 to-cyan-600 text-white shadow-lg sticky top-0 z-20">
+                        <div className="max-w-5xl mx-auto px-4 py-4 flex justify-between items-center">
+                            <div>
+                                <h1 className="text-2xl font-bold tracking-wide flex items-center gap-2">
+                                    {SCHOOL_NAME}寒假輪值表
+                                    <span className="text-xs bg-green-400 text-green-900 px-2 py-0.5 rounded-full shadow-sm">線上版</span>
+                                </h1>
+                                <p className="text-blue-100 text-sm mt-1">
+                                    區間：2026/01/26 ~ 02/13
+                                </p>
+                            </div>
+                            <button 
+                                onClick={() => window.print()}
+                                className="bg-white/20 hover:bg-white/30 text-white px-4 py-2 rounded-lg text-sm font-medium transition backdrop-blur-sm flex items-center gap-2"
+                            >
+                                <i data-lucide="printer" className="w-4 h-4"></i> <span className="hidden sm:inline">列印/存PDF</span>
+                            </button>
+                        </div>
+                    </header>
+
+                    {/* Main Content */}
+                    <main className="max-w-5xl mx-auto px-4 py-8 relative">
+                        {errorMsg && (
+                            <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative mb-4 text-center">
+                                <strong className="font-bold">發生錯誤：</strong>
+                                <span className="block sm:inline"> {errorMsg}</span>
+                            </div>
+                        )}
+
+                        <div className="bg-white rounded-xl shadow-md overflow-hidden border border-gray-200">
+                            {/* Desktop Table Header */}
+                            <div className="grid grid-cols-1 md:grid-cols-12 bg-gray-50 border-b border-gray-200 text-gray-600 font-semibold text-sm">
+                                <div className="p-4 md:col-span-2 text-center md:text-left">日期</div>
+                                <div className="p-4 md:col-span-5 text-center bg-blue-50/50">上午時段 (08:00 - 12:00)</div>
+                                <div className="p-4 md:col-span-5 text-center bg-orange-50/50">下午時段 (12:00 - 16:00)</div>
+                            </div>
+
+                            {/* Rows */}
+                            <div className="divide-y divide-gray-100">
+                                {dates.map((date) => (
+                                    <div key={date.toString()} className="grid grid-cols-1 md:grid-cols-12 hover:bg-gray-50 transition-colors group">
+                                        
+                                        {/* Date Column */}
+                                        <div className="p-4 md:col-span-2 flex items-center justify-center md:justify-start bg-gray-50 md:bg-white font-medium text-gray-700 border-b md:border-b-0 border-gray-100">
+                                            <div className="flex flex-row md:flex-col items-center gap-2 md:gap-0">
+                                                <span className="text-lg">{formatDate(date).split(' ')[0]}</span>
+                                                <span className={`text-sm px-2 py-0.5 rounded-full ${date.getDay() === 0 || date.getDay() === 6 ? 'bg-red-100 text-red-600' : 'bg-gray-100 text-gray-500'}`}>
+                                                    {formatDate(date).split(' ')[1]}
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        {/* AM Slot */}
+                                        <div 
+                                            onClick={() => handleCellClick(date, 'AM')}
+                                            className="p-3 md:col-span-5 border-b md:border-b-0 border-gray-100 min-h-[80px] md:border-r border-dashed relative"
+                                        >
+                                            {getCellContent(date, 'AM')}
+                                        </div>
+
+                                        {/* PM Slot */}
+                                        <div 
+                                            onClick={() => handleCellClick(date, 'PM')}
+                                            className="p-3 md:col-span-5 min-h-[80px] relative"
+                                        >
+                                            {getCellContent(date, 'PM')}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="mt-6 text-center text-gray-500 text-sm">
+                            <p>🟢 系統狀態：{user ? '已連線至雲端資料庫，資料即時同步中' : '連線中...'}</p>
+                            <p className="mt-1">點擊上方格子即可進行登記。紅色代表請假，藍色代表值班。</p>
+                        </div>
+                    </main>
+
+                    {/* Modal */}
+                    {isModalOpen && (
+                        <div className="fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4" onClick={() => setIsModalOpen(false)}>
+                            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-[fadeIn_0.2s_ease-out]" onClick={e => e.stopPropagation()}>
+                                <div className="bg-gray-50 px-6 py-4 border-b border-gray-100 flex justify-between items-center">
+                                    <h3 className="text-lg font-bold text-gray-800">
+                                        編輯輪值：{currentSelection && formatDate(currentSelection.date)} 
+                                        {currentSelection?.period === 'AM' ? ' 上午' : ' 下午'}
+                                    </h3>
+                                    <button onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-gray-600">
+                                        <i data-lucide="x" className="w-5 h-5"></i>
+                                    </button>
+                                </div>
+                                
+                                <div className="p-6 space-y-4">
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">姓名</label>
+                                        <input 
+                                            type="text" 
+                                            value={nameInput}
+                                            onChange={(e) => setNameInput(e.target.value)}
+                                            placeholder="請輸入姓名"
+                                            className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition"
+                                            autoFocus
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">狀態</label>
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <button 
+                                                onClick={() => setTypeInput('duty')}
+                                                className={`py-2 px-4 rounded-lg border font-medium transition flex items-center justify-center gap-2
+                                                    ${typeInput === 'duty' 
+                                                        ? 'bg-blue-50 border-blue-500 text-blue-700 ring-1 ring-blue-500' 
+                                                        : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}
+                                            >
+                                                <span>🔵</span> 值班
+                                            </button>
+                                            <button 
+                                                onClick={() => setTypeInput('leave')}
+                                                className={`py-2 px-4 rounded-lg border font-medium transition flex items-center justify-center gap-2
+                                                    ${typeInput === 'leave' 
+                                                        ? 'bg-red-50 border-red-500 text-red-700 ring-1 ring-red-500' 
+                                                        : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}
+                                            >
+                                                <span>🔴</span> 請假
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">備註 (選填)</label>
+                                        <input 
+                                            type="text" 
+                                            value={noteInput}
+                                            onChange={(e) => setNoteInput(e.target.value)}
+                                            placeholder="例：補休、事假..."
+                                            className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 outline-none transition"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="bg-gray-50 px-6 py-4 flex justify-between items-center">
+                                     <button 
+                                        onClick={handleDelete}
+                                        className="text-red-500 hover:text-red-700 text-sm font-medium px-3 py-2 rounded hover:bg-red-50 transition"
+                                    >
+                                        清除此格
+                                    </button>
+                                    <div className="flex gap-3">
+                                        <button 
+                                            onClick={() => setIsModalOpen(false)}
+                                            className="px-4 py-2 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-100 font-medium transition"
+                                        >
+                                            取消
+                                        </button>
+                                        <button 
+                                            onClick={handleSave}
+                                            className="px-6 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 shadow-md font-medium transition transform active:scale-95"
+                                        >
+                                            確認儲存
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+        
+        // Initialize Icons
+        setTimeout(() => {
+            lucide.createIcons();
+        }, 100);
+    </script>
+</body>
+</html>
